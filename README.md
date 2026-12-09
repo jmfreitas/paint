@@ -17,12 +17,16 @@ Para a criança não sair do app: ative **Fixação de app** (Configurações �
 
 ## Recursos
 
-- Pincel, borracha, balde de tinta, carimbos (emoji), 3 tamanhos, 12 cores
+- 7 apontadores: caneta de feltro, caneta, lápis, lápis de cera, marcador, aguarela, spray
+  (toca no primeiro botão para abrir o painel; cada opção mostra uma amostra do traço)
+- Misturar cores (botão azul/amarelo no painel): liga/desliga para todos os apontadores e para o balde.
+  Ligado, azul + amarelo = verde, como tinta a sério (modelo Kubelka-Munk simplificado)
+- Borracha, balde de tinta, carimbos (emoji), 3 tamanhos, 12 cores
 - Desfazer (até 10 passos)
-- Apagar tudo exige segurar o botão ~1 s
-- Salvar/compartilhar como PNG
-- Desenho salvo automaticamente no aparelho
-- Ignora segundo dedo e toques muito largos (palma)
+- Apagar tudo exige manter o botão premido ~1 s
+- Guardar/partilhar como PNG
+- Desenho e preferências gravados automaticamente no aparelho
+- Ignora o segundo dedo e toques muito largos (palma); com caneta stylus, a pressão altera a espessura
 
 ## Atualizar
 
