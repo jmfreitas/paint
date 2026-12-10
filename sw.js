@@ -1,5 +1,5 @@
 // Troque a versão quando atualizar os arquivos, para o celular baixar a nova.
-const CACHE = 'pintar-v2';
+const CACHE = 'pintar-v3';
 const FILES = ['./', 'index.html', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {

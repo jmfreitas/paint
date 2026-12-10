@@ -19,9 +19,12 @@
     -webkit-tap-highlight-color: transparent;
     font-family: system-ui, sans-serif;
   }
-  body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
-  #stage { flex: 1; position: relative; margin: 8px 8px 0; border-radius: 18px; overflow: hidden; background: #fff; box-shadow: 0 3px 0 rgba(0,0,0,.15); }
-  #c { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  body { display: flex; flex-direction: column; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  /* #paper inclui a margem amarela: tocar aí também começa um traço */
+  #paper { flex: 1; min-height: 0; display: flex; padding: calc(8px + env(safe-area-inset-top)) 8px 0; }
+  #stage { flex: 1; position: relative; border-radius: 18px; overflow: hidden; background: #fff; box-shadow: 0 3px 0 rgba(0,0,0,.15); }
+  /* o canvas tem o tamanho do ecrã inteiro e nunca encolhe; a parte que não cabe fica só escondida */
+  #c { position: absolute; left: 0; top: 0; display: block; }
   .bar { display: flex; gap: 5px; padding: 6px 8px; }
   .bar > :first-child { margin-left: auto; }
   .bar > :last-child { margin-right: auto; }
@@ -65,10 +68,12 @@
 </style>
 </head>
 <body>
-  <div id="stage">
-    <canvas id="c"></canvas>
-    <div id="hint"></div>
-    <div id="panel" hidden></div>
+  <div id="paper">
+    <div id="stage">
+      <canvas id="c"></canvas>
+      <div id="hint"></div>
+      <div id="panel" hidden></div>
+    </div>
   </div>
 
   <div class="bar" id="tools">
@@ -252,10 +257,20 @@
       s.dx0 = s.dy0 = Infinity; s.dx1 = s.dy1 = -Infinity;
     }
     end() {
-      const s = this.stroke; if (!s) return;
+      const s = this.stroke; if (!s) return null;
       this.flush();
-      if (s.bx0 <= s.bx1) for (let y = s.by0; y <= s.by1; y++) this.mask.fill(0, y * this.W + s.bx0, y * this.W + s.bx1 + 1);
+      let region = null;
+      if (s.bx0 <= s.bx1) {
+        const w = s.bx1 - s.bx0 + 1, h = s.by1 - s.by0 + 1, img = new ImageData(w, h), bd = this.base.data;
+        for (let y = 0; y < h; y++) {
+          const from = ((s.by0 + y) * this.W + s.bx0) * 4;
+          img.data.set(bd.subarray(from, from + w * 4), y * w * 4);
+          this.mask.fill(0, (s.by0 + y) * this.W + s.bx0, (s.by0 + y) * this.W + s.bx1 + 1);
+        }
+        region = { x: s.bx0, y: s.by0, img };
+      }
       this.stroke = null; this.base = null;
+      return region;
     }
   }
 
@@ -275,7 +290,7 @@
   state.tool = 'brush';
   const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify({ brush: state.brush, mixing: state.mixing, color: state.color, size: state.size })); } catch (e) {} };
 
-  let dpr = 1, cssW = 0, cssH = 0;
+  let dpr = 1, viewW = 0, viewH = 0, paperW = 0, paperH = 0;
   let undoStack = [];
   let pointerId = null, pressureOf = () => 1;
 
@@ -284,30 +299,37 @@
   const hint = (msg) => { hintEl.textContent = msg; hintEl.classList.add('show'); clearTimeout(hintTimer); hintTimer = setTimeout(() => hintEl.classList.remove('show'), 1500); };
 
   // ================= Tamanho do canvas =================
-  function resize(keep = true) {
+  // O canvas cobre o ecrã inteiro (mesmo a parte por baixo dos botões do Android)
+  // e só cresce, nunca encolhe. Assim, quando a barra do Android aparece/desaparece
+  // ou o ecrã roda, o desenho que fica escondido não se perde.
+  function resize() {
     const r = stage.getBoundingClientRect();
+    viewW = Math.round(r.width); viewH = Math.round(r.height);
     const newDpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.round(r.width), h = Math.round(r.height);
-    if (w === cssW && h === cssH && newDpr === dpr) return;
+    const scrW = (window.screen && screen.width) || 0, scrH = (window.screen && screen.height) || 0;
+    const needW = Math.max(viewW, paperW, scrW), needH = Math.max(viewH, paperH, scrH);
+    if (needW === paperW && needH === paperH && newDpr === dpr) return;
     if (surf.stroke) { surf.end(); pointerId = null; }
     let old = null;
-    if (keep && canvas.width) { old = document.createElement('canvas'); old.width = canvas.width; old.height = canvas.height; old.getContext('2d').drawImage(canvas, 0, 0); }
+    if (canvas.width) { old = document.createElement('canvas'); old.width = canvas.width; old.height = canvas.height; old.getContext('2d').drawImage(canvas, 0, 0); }
     const oldDpr = dpr;
-    dpr = newDpr; cssW = w; cssH = h;
-    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    dpr = newDpr; paperW = needW; paperH = needH;
+    canvas.width = Math.round(paperW * dpr); canvas.height = Math.round(paperH * dpr);
+    canvas.style.width = paperW + 'px'; canvas.style.height = paperH + 'px';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (old) ctx.drawImage(old, 0, 0, old.width / oldDpr, old.height / oldDpr);
     surf.alloc(); surf.dot = Math.max(1, Math.round(dpr));
-    undoStack = [];
+    if (oldDpr !== dpr) undoStack = []; // o desfazer guarda regiões em píxeis do canvas
   }
 
   // ================= Desfazer =================
-  function pushUndo(img) { undoStack.push(img); if (undoStack.length > MAX_UNDO) undoStack.shift(); }
-  const snapshot = () => pushUndo(ctx.getImageData(0, 0, canvas.width, canvas.height));
+  // Cada passo guarda só a região que mudou (poupa memória).
+  function pushUndo(region) { if (!region) return; undoStack.push(region); if (undoStack.length > MAX_UNDO) undoStack.shift(); }
+  const snapshot = () => pushUndo({ x: 0, y: 0, img: ctx.getImageData(0, 0, canvas.width, canvas.height) });
   function undo() {
-    const img = undoStack.pop();
-    if (!img) { hint('Nada para desfazer'); return; }
-    ctx.putImageData(img, 0, 0);
+    const u = undoStack.pop();
+    if (!u) { hint('Nada para desfazer'); return; }
+    ctx.putImageData(u.img, u.x, u.y);
     autosave();
   }
 
@@ -345,7 +367,7 @@
     const tr = vis(k0, 0), tg = vis(k0, 1), tb = vis(k0, 2);
     const [fr, fg, fb] = hexToRgb(state.color);
     if (Math.abs(tr - fr) + Math.abs(tg - fg) + Math.abs(tb - fb) < 12) return;
-    pushUndo(img);
+    pushUndo({ x: 0, y: 0, img });
     const TOL = 100;
     const match = (q) => { const k = q * 4; return Math.abs(vis(k, 0) - tr) + Math.abs(vis(k, 1) - tg) + Math.abs(vis(k, 2) - tb) <= TOL; };
     const mask = new Uint8Array(w * h);
@@ -390,7 +412,10 @@
     surf.flush();
   }
 
-  canvas.addEventListener('pointerdown', (e) => {
+  const paper = document.getElementById('paper');
+  const toolsBar = document.getElementById('tools');
+  function startStroke(e) {
+    if (e.target.closest('#panel')) return;
     if (!panel.hidden) { closePanel(); return; }
     if (pointerId !== null) return;                        // ignora segundo dedo
     if (e.pointerType === 'touch' && e.width > 70) return; // provável palma da mão
@@ -401,29 +426,33 @@
     const erase = state.tool === 'eraser';
     const b = erase ? ERASER : BRUSHES[state.brush];
     const radius = Math.max(b.minR || 0.6, SIZES[state.size].line * b.size / 2) * dpr;
-    pushUndo(surf.begin(b, state.color, radius, erase, state.mixing));
+    surf.begin(b, state.color, radius, erase, state.mixing);
     pressureOf = e.pointerType === 'pen' ? (ev) => 0.35 + 0.9 * (ev.pressure || 0.5) : () => 1;
     pointerId = e.pointerId;
-    canvas.setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture(e.pointerId);
     surf.point(p.x * dpr, p.y * dpr, pressureOf(e));
     schedule();
-  });
+  }
+  paper.addEventListener('pointerdown', startStroke);
+  // o fundo da barra de ferramentas (fora dos botões) também serve para começar junto à margem de baixo
+  toolsBar.addEventListener('pointerdown', (e) => { if (e.target === toolsBar) startStroke(e); });
 
-  canvas.addEventListener('pointermove', (e) => {
+  const onMove = (e) => {
     if (e.pointerId !== pointerId) return;
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     for (const ev of (evs.length ? evs : [e])) { const p = pos(ev); surf.point(p.x * dpr, p.y * dpr, pressureOf(ev)); }
     schedule();
-  });
+  };
+  paper.addEventListener('pointermove', onMove);
+  toolsBar.addEventListener('pointermove', onMove);
 
   const end = (e) => {
     if (e.pointerId !== pointerId) return;
     pointerId = null;
-    surf.end();
+    pushUndo(surf.end());
     autosave();
   };
-  canvas.addEventListener('pointerup', end);
-  canvas.addEventListener('pointercancel', end);
+  for (const el of [paper, toolsBar]) { el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end); }
   document.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ================= Pré-visualizações =================
@@ -515,8 +544,10 @@
 
   document.getElementById('save').onclick = () => {
     buzz();
-    const out = document.createElement('canvas'); out.width = canvas.width; out.height = canvas.height;
-    const o = out.getContext('2d'); o.fillStyle = '#fff'; o.fillRect(0, 0, out.width, out.height); o.drawImage(canvas, 0, 0);
+    // guarda só a parte que está visível no ecrã
+    const vw = Math.round(viewW * dpr), vh = Math.round(viewH * dpr);
+    const out = document.createElement('canvas'); out.width = vw; out.height = vh;
+    const o = out.getContext('2d'); o.fillStyle = '#fff'; o.fillRect(0, 0, vw, vh); o.drawImage(canvas, 0, 0, vw, vh, 0, 0, vw, vh);
     out.toBlob(async (blob) => {
       const name = 'desenho-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.png';
       const file = new File([blob], name, { type: 'image/png' });
@@ -534,7 +565,7 @@
   clearBtn.addEventListener('pointerdown', () => {
     clearBtn.classList.add('holding');
     clearTimer = setTimeout(() => {
-      snapshot(); ctx.clearRect(0, 0, cssW, cssH);
+      snapshot(); ctx.clearRect(0, 0, paperW, paperH);
       try { navigator.vibrate && navigator.vibrate([30, 40, 30]); } catch (e) {}
       clearBtn.classList.remove('holding'); clearTimer = null; autosave();
     }, 900);
@@ -545,12 +576,12 @@
   clearBtn.addEventListener('pointercancel', cancelClear);
 
   // ================= Início =================
-  resize(false);
+  resize();
   restore();
   renderSize();
   setTool('brush');
   refreshBrushBtn();
-  let rT; window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { resize(true); refreshBrushBtn(); autosave(); }, 150); });
+  let rT; window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { resize(); refreshBrushBtn(); autosave(); }, 150); });
 
   if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 })();
