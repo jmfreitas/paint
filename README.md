@@ -21,11 +21,15 @@ Para a criança não sair do app: ative **Fixação de app** (Configurações �
   (toca no primeiro botão para abrir o painel; cada opção mostra uma amostra do traço)
 - Misturar cores (botão azul/amarelo no painel): liga/desliga para todos os apontadores e para o balde.
   Ligado, azul + amarelo = verde, como tinta a sério (modelo Kubelka-Munk simplificado)
-- Borracha, balde de tinta, carimbos (emoji), 3 tamanhos, 12 cores
+- 📷 Câmara → contornos: mostra a câmara por cima do desenho (ténue); ao tirar a foto, desenha os contornos
+  numa camada própria, por cima da pintura (como num livro de colorir). ➖/➕ ajustam a quantidade de linhas,
+  ✅ aceita, 🔁 tira outra. Tudo é processado no aparelho; a foto não é enviada nem guardada.
+  O balde usa os contornos como limite e fecha pequenas falhas nas linhas.
+- Borracha (só apaga a pintura, não os contornos), balde de tinta, carimbos (emoji), 3 tamanhos, 12 cores
 - Desfazer (até 10 passos)
-- Apagar tudo exige manter o botão premido ~1 s
+- Apagar tudo (pintura e contornos) exige manter o botão premido ~1 s
 - Guardar/partilhar como PNG
-- Desenho e preferências gravados automaticamente no aparelho
+- Desenho, contornos e preferências gravados automaticamente no aparelho (IndexedDB)
 - Ignora o segundo dedo e toques muito largos (palma); com caneta stylus, a pressão altera a espessura
 
 ## Atualizar

@@ -24,7 +24,11 @@
   #paper { flex: 1; min-height: 0; display: flex; padding: calc(8px + env(safe-area-inset-top)) 8px 0; }
   #stage { flex: 1; position: relative; border-radius: 18px; overflow: hidden; background: #fff; box-shadow: 0 3px 0 rgba(0,0,0,.15); }
   /* o canvas tem o tamanho do ecrã inteiro e nunca encolhe; a parte que não cabe fica só escondida */
-  #c { position: absolute; left: 0; top: 0; display: block; }
+  #c, #lines { position: absolute; left: 0; top: 0; display: block; }
+  #lines { pointer-events: none; }
+  /* câmara: pré-visualização ténue por cima do desenho */
+  #cam, #photo { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; opacity: .3; pointer-events: none; }
+  #cam[hidden], #photo[hidden] { display: none; }
   .bar { display: flex; gap: 5px; padding: 6px 8px; }
   .bar > :first-child { margin-left: auto; }
   .bar > :last-child { margin-right: auto; }
@@ -32,7 +36,7 @@
   #swatches { overflow-x: auto; touch-action: pan-x; scrollbar-width: none; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
   #swatches::-webkit-scrollbar { display: none; }
   button {
-    flex: 0 0 auto; width: clamp(36px, 10vw, 64px); height: clamp(36px, 10vw, 64px);
+    flex: 0 0 auto; width: clamp(34px, 9.4vw, 64px); height: clamp(34px, 9.4vw, 64px);
     border: none; border-radius: 16px; background: #fff; cursor: pointer;
     font-size: clamp(18px, 5.4vw, 32px); line-height: 1; position: relative; overflow: hidden;
     box-shadow: 0 3px 0 rgba(0,0,0,.18); transition: transform .08s;
@@ -47,6 +51,7 @@
   #size .dot { background: #333; border-radius: 50%; display: block; }
   #clear::after { content: ""; position: absolute; left: 0; bottom: 0; height: 100%; width: 0; background: rgba(229,57,53,.35); }
   #clear.holding::after { width: 100%; transition: width .9s linear; }
+  #swatches button.big { width: clamp(56px, 16vw, 80px); height: clamp(56px, 16vw, 80px); font-size: clamp(28px, 8vw, 40px); border-radius: 50%; }
   #hint { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); background: rgba(0,0,0,.7); color: #fff; padding: 8px 14px; border-radius: 20px; font-size: 16px; opacity: 0; transition: opacity .3s; pointer-events: none; white-space: nowrap; }
   #hint.show { opacity: 1; }
 
@@ -71,6 +76,9 @@
   <div id="paper">
     <div id="stage">
       <canvas id="c"></canvas>
+      <canvas id="lines"></canvas>
+      <canvas id="photo" hidden></canvas>
+      <video id="cam" playsinline muted hidden></video>
       <div id="hint"></div>
       <div id="panel" hidden></div>
     </div>
@@ -81,8 +89,8 @@
     <button data-tool="eraser" aria-label="Borracha">🧽</button>
     <button data-tool="fill" aria-label="Balde de tinta">🪣</button>
     <button data-tool="stamp" aria-label="Carimbos">⭐</button>
+    <button id="camBtn" aria-label="Câmara: criar contornos a partir de uma foto">📷</button>
     <button id="size" aria-label="Tamanho"><span class="dot"></span></button>
-    <span class="sep"></span>
     <button id="undo" aria-label="Desfazer">↩️</button>
     <button id="save" aria-label="Guardar">💾</button>
     <button id="clear" aria-label="Mantém premido para apagar tudo">🗑️</button>
@@ -278,6 +286,10 @@
   const canvas = document.getElementById('c');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const surf = new Surface(canvas);
+  // camada de contornos (fica por cima da pintura, como num livro de colorir)
+  const linesCv = document.getElementById('lines');
+  const lctx = linesCv.getContext('2d', { willReadFrequently: true });
+  const LINE_RGB = [40, 40, 40];
   const stage = document.getElementById('stage');
   const swatches = document.getElementById('swatches');
   const hintEl = document.getElementById('hint');
@@ -310,42 +322,69 @@
     const needW = Math.max(viewW, paperW, scrW), needH = Math.max(viewH, paperH, scrH);
     if (needW === paperW && needH === paperH && newDpr === dpr) return;
     if (surf.stroke) { surf.end(); pointerId = null; }
-    let old = null;
-    if (canvas.width) { old = document.createElement('canvas'); old.width = canvas.width; old.height = canvas.height; old.getContext('2d').drawImage(canvas, 0, 0); }
+    if (cam.mode) exitCamera();
+    const copy = (cv) => { if (!cv.width) return null; const o = document.createElement('canvas'); o.width = cv.width; o.height = cv.height; o.getContext('2d').drawImage(cv, 0, 0); return o; };
+    const oldPaint = copy(canvas), oldLines = copy(linesCv);
     const oldDpr = dpr;
     dpr = newDpr; paperW = needW; paperH = needH;
-    canvas.width = Math.round(paperW * dpr); canvas.height = Math.round(paperH * dpr);
-    canvas.style.width = paperW + 'px'; canvas.style.height = paperH + 'px';
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (old) ctx.drawImage(old, 0, 0, old.width / oldDpr, old.height / oldDpr);
+    for (const [cv, c, old] of [[canvas, ctx, oldPaint], [linesCv, lctx, oldLines]]) {
+      cv.width = Math.round(paperW * dpr); cv.height = Math.round(paperH * dpr);
+      cv.style.width = paperW + 'px'; cv.style.height = paperH + 'px';
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (old) c.drawImage(old, 0, 0, old.width / oldDpr, old.height / oldDpr);
+    }
     surf.alloc(); surf.dot = Math.max(1, Math.round(dpr));
     if (oldDpr !== dpr) undoStack = []; // o desfazer guarda regiões em píxeis do canvas
   }
 
   // ================= Desfazer =================
   // Cada passo guarda só a região que mudou (poupa memória).
-  function pushUndo(region) { if (!region) return; undoStack.push(region); if (undoStack.length > MAX_UNDO) undoStack.shift(); }
-  const snapshot = () => pushUndo({ x: 0, y: 0, img: ctx.getImageData(0, 0, canvas.width, canvas.height) });
+  // Um passo = lista de partes { c: contexto, x, y, img }.
+  function pushUndo(parts) { parts = parts.filter(Boolean); if (!parts.length) return; undoStack.push(parts); if (undoStack.length > MAX_UNDO) undoStack.shift(); }
+  const whole = (c) => ({ c, x: 0, y: 0, img: c.getImageData(0, 0, c.canvas.width, c.canvas.height) });
+  const snapshot = (...cs) => pushUndo(cs.map(whole));
   function undo() {
-    const u = undoStack.pop();
-    if (!u) { hint('Nada para desfazer'); return; }
-    ctx.putImageData(u.img, u.x, u.y);
+    if (cam.mode) return;
+    const parts = undoStack.pop();
+    if (!parts) { hint('Nada para desfazer'); return; }
+    for (const u of parts) u.c.putImageData(u.img, u.x, u.y);
     autosave();
   }
 
-  // ================= Gravação automática =================
-  let saveTimer;
-  function autosave() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { try { localStorage.setItem(STORE_KEY, canvas.toDataURL('image/png')); } catch (e) {} }, 600);
+  // ================= Gravação automática (IndexedDB: cabe mais do que no localStorage) =================
+  const idb = (() => {
+    let p;
+    const open = () => p || (p = new Promise((res, rej) => {
+      const r = indexedDB.open('pintar', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    }));
+    const tx = (mode, fn) => open().then((db) => new Promise((res, rej) => {
+      const t = db.transaction('kv', mode), r = fn(t.objectStore('kv'));
+      t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error);
+    }));
+    return { get: (k) => tx('readonly', (st) => st.get(k)), set: (k, v) => tx('readwrite', (st) => st.put(v, k)) };
+  })();
+  let saveTimer = null;
+  function saveNow() {
+    clearTimeout(saveTimer); saveTimer = null;
+    canvas.toBlob((b) => b && idb.set('paint', b).catch(() => {}), 'image/png');
+    linesCv.toBlob((b) => b && idb.set('lines', b).catch(() => {}), 'image/png');
   }
-  function restore() {
-    let data = null;
-    try { data = localStorage.getItem(STORE_KEY); } catch (e) {}
-    if (!data) return;
-    const img = new Image();
-    img.onload = () => ctx.drawImage(img, 0, 0, img.width / dpr, img.height / dpr);
-    img.src = data;
+  function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 600); }
+  // ao sair da app (botão início, trocar de app) grava logo o que estiver pendente
+  document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) saveNow(); });
+  async function restore() {
+    const draw = async (c, blob) => { const bm = await createImageBitmap(blob); c.drawImage(bm, 0, 0, bm.width / dpr, bm.height / dpr); };
+    try {
+      const paint = await idb.get('paint'), lines = await idb.get('lines');
+      if (paint) await draw(ctx, paint);
+      else { // desenho guardado pela versão anterior
+        const data = localStorage.getItem(STORE_KEY);
+        if (data) await draw(ctx, await (await fetch(data)).blob());
+      }
+      if (lines) await draw(lctx, lines);
+    } catch (e) {}
   }
 
   // ================= Carimbos e balde =================
@@ -356,20 +395,53 @@
     ctx.fillText(state.stamp, p.x, p.y);
   }
 
+  // dilatação quadrada de uma máscara 0/1 (somas deslizantes, rápido)
+  function dilateMask(src, w, h, r) {
+    const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const row = y * w; let c = 0;
+      for (let x = 0; x < Math.min(r, w); x++) c += src[row + x];
+      for (let x = 0; x < w; x++) { if (x + r < w) c += src[row + x + r]; if (x - r - 1 >= 0) c -= src[row + x - r - 1]; tmp[row + x] = c > 0 ? 1 : 0; }
+    }
+    for (let x = 0; x < w; x++) {
+      let c = 0;
+      for (let y = 0; y < Math.min(r, h); y++) c += tmp[y * w + x];
+      for (let y = 0; y < h; y++) { if (y + r < h) c += tmp[(y + r) * w + x]; if (y - r - 1 >= 0) c -= tmp[(y - r - 1) * w + x]; out[y * w + x] = c > 0 ? 1 : 0; }
+    }
+    return out;
+  }
+
   function floodFill(p) {
     const w = canvas.width, h = canvas.height;
     const sx = Math.floor(p.x * dpr), sy = Math.floor(p.y * dpr);
     if (sx < 0 || sy < 0 || sx >= w || sy >= h) return;
     const img = ctx.getImageData(0, 0, w, h), d = img.data;
+    const ld = lctx.getImageData(0, 0, w, h).data; // contornos: servem de limite
+    const N = w * h, seed = sy * w + sx;
+    const wall = new Uint8Array(N); let anyLine = false;
+    for (let q = 0; q < N; q++) if (ld[q * 4 + 3] >= 128) { wall[q] = 1; anyLine = true; }
+    if (wall[seed]) return; // tocou em cima de uma linha
+    // Fechar falhas: para o balde, as linhas contam como ~4 px mais grossas,
+    // assim a tinta não escapa por pequenos buracos nos contornos.
+    const G = Math.round(4 * dpr);
+    let block = wall;
+    if (anyLine) { // as bordas da folha também fecham falhas (linhas que quase tocam na borda)
+      const src = wall.slice();
+      for (let x = 0; x < w; x++) { src[x] = 1; src[N - w + x] = 1; }
+      for (let y = 0; y < h; y++) { src[y * w] = 1; src[y * w + w - 1] = 1; }
+      block = dilateMask(src, w, h, G);
+    }
+    if (block[seed]) block = wall; // zona muito estreita: usa as linhas tal como estão
     // cor visível = pixel sobre papel branco
     const vis = (k, ch) => { const a = d[k + 3] / 255; return d[k + ch] * a + 255 * (1 - a); };
     const k0 = (sy * w + sx) * 4;
     const tr = vis(k0, 0), tg = vis(k0, 1), tb = vis(k0, 2);
     const [fr, fg, fb] = hexToRgb(state.color);
     if (Math.abs(tr - fr) + Math.abs(tg - fg) + Math.abs(tb - fb) < 12) return;
-    pushUndo({ x: 0, y: 0, img });
+    pushUndo([{ c: ctx, x: 0, y: 0, img }]);
     const TOL = 100;
-    const match = (q) => { const k = q * 4; return Math.abs(vis(k, 0) - tr) + Math.abs(vis(k, 1) - tg) + Math.abs(vis(k, 2) - tb) <= TOL; };
+    const matchColor = (q) => { const k = q * 4; return Math.abs(vis(k, 0) - tr) + Math.abs(vis(k, 1) - tg) + Math.abs(vis(k, 2) - tb) <= TOL; };
+    const match = (q) => !block[q] && matchColor(q);
     const mask = new Uint8Array(w * h);
     const stack = [sy * w + sx];
     while (stack.length) {
@@ -386,13 +458,27 @@
         if (row < (h - 1) * w) { const dn = row + w + i; const ok = !mask[dn] && match(dn); if (ok && !downOpen) stack.push(dn); downOpen = ok; }
       }
     }
-    for (let q = 0; q < w * h; q++) {
-      if (mask[q] !== 1) continue;
+    // a tinta entra um pouco por baixo das linhas (sem as atravessar), para não ficar branco junto à linha
+    // depois a tinta volta a encostar à linha verdadeira (e entra um pouco por baixo dela)
+    const K = (block === wall ? 0 : G) + Math.ceil(3 * dpr) + 1;
+    for (let p = 1; p <= K; p++) {
+      let grew = false;
+      for (let q = 0; q < N; q++) {
+        if (mask[q] || !(ld[q * 4 + 3] > 0 || (block[q] && matchColor(q)))) continue;
+        const x = q % w; let m;
+        if ((x > 0 && (m = mask[q - 1]) && m <= p) || (x < w - 1 && (m = mask[q + 1]) && m <= p) ||
+            (q >= w && (m = mask[q - w]) && m <= p) || (q < N - w && (m = mask[q + w]) && m <= p)) { mask[q] = p + 1; grew = true; }
+      }
+      if (!grew) break;
+    }
+    // +1 píxel para cobrir a borda suavizada dos traços
+    for (let q = 0; q < N; q++) {
+      if (!mask[q] || mask[q] === 255) continue;
       const x = q % w;
-      if (x > 0 && !mask[q - 1]) mask[q - 1] = 2;
-      if (x < w - 1 && !mask[q + 1]) mask[q + 1] = 2;
-      if (q >= w && !mask[q - w]) mask[q - w] = 2;
-      if (q < w * (h - 1) && !mask[q + w]) mask[q + w] = 2;
+      if (x > 0 && !mask[q - 1]) mask[q - 1] = 255;
+      if (x < w - 1 && !mask[q + 1]) mask[q + 1] = 255;
+      if (q >= w && !mask[q - w]) mask[q - w] = 255;
+      if (q < N - w && !mask[q + w]) mask[q + w] = 255;
     }
     const out = new ImageData(new Uint8ClampedArray(d), w, h), od = out.data;
     const s = { r: fr, g: fg, b: fb, ks: [KS[fr], KS[fg], KS[fb]], mixing: state.mixing, erase: false };
@@ -417,12 +503,13 @@
   function startStroke(e) {
     if (e.target.closest('#panel')) return;
     if (!panel.hidden) { closePanel(); return; }
+    if (cam.mode) return;
     if (pointerId !== null) return;                        // ignora segundo dedo
     if (e.pointerType === 'touch' && e.width > 70) return; // provável palma da mão
     e.preventDefault();
     const p = pos(e);
     if (state.tool === 'fill') { floodFill(p); autosave(); return; }
-    if (state.tool === 'stamp') { snapshot(); stampAt(p); buzz(); autosave(); return; }
+    if (state.tool === 'stamp') { snapshot(ctx); stampAt(p); buzz(); autosave(); return; }
     const erase = state.tool === 'eraser';
     const b = erase ? ERASER : BRUSHES[state.brush];
     const radius = Math.max(b.minR || 0.6, SIZES[state.size].line * b.size / 2) * dpr;
@@ -449,7 +536,8 @@
   const end = (e) => {
     if (e.pointerId !== pointerId) return;
     pointerId = null;
-    pushUndo(surf.end());
+    const reg = surf.end();
+    if (reg) pushUndo([{ c: ctx, ...reg }]);
     autosave();
   };
   for (const el of [paper, toolsBar]) { el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end); }
@@ -503,10 +591,201 @@
   function openPanel() { panel.hidden = false; refreshPanel(); }
   function closePanel() { panel.hidden = true; }
 
+  // ================= Câmara → contornos =================
+  const video = document.getElementById('cam');
+  const photo = document.getElementById('photo');
+  const cam = { mode: null, stream: null, facing: 'environment', rgb: null, w: 0, h: 0, level: 2, prevLines: null };
+  const LEVELS = 5;
+
+  async function startCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { hint('Câmara não disponível'); return; }
+    try {
+      if (!cam.stream) cam.stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: cam.facing }, width: { ideal: 1280 }, height: { ideal: 1280 } }, audio: false });
+    } catch (e) { hint('Sem acesso à câmara'); return; }
+    video.srcObject = cam.stream;
+    video.style.transform = cam.facing === 'user' ? 'scaleX(-1)' : '';
+    video.hidden = false; photo.hidden = true;
+    try { await video.play(); } catch (e) {}
+    cam.mode = 'live';
+    renderSwatches();
+  }
+  function stopStream() {
+    if (cam.stream) cam.stream.getTracks().forEach((t) => t.stop());
+    cam.stream = null; video.srcObject = null; video.hidden = true;
+  }
+  function exitCamera() {
+    if (cam.mode === 'review' && cam.prevLines) lctx.putImageData(cam.prevLines, 0, 0); // cancelar = repor
+    cam.prevLines = null; cam.mode = null;
+    stopStream(); photo.hidden = true;
+    renderSwatches();
+  }
+  async function switchCamera() {
+    cam.facing = cam.facing === 'environment' ? 'user' : 'environment';
+    stopStream(); await startCamera();
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden && cam.mode) exitCamera(); });
+
+  // Copia a imagem da câmara, recortada como aparece no ecrã (object-fit: cover)
+  function capture() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) { hint('A câmara ainda está a arrancar'); return; }
+    const A = viewW / viewH;
+    let sw = vw, sh = vh, sx = 0, sy = 0;
+    if (vw / vh > A) { sw = vh * A; sx = (vw - sw) / 2; } else { sh = vw / A; sy = (vh - sh) / 2; }
+    const scale = 640 / Math.max(viewW, viewH); // resolução de trabalho: rápida e com linhas mais simples
+    const w = Math.round(viewW * scale), h = Math.round(viewH * scale);
+    photo.width = w; photo.height = h;
+    const pc = photo.getContext('2d', { willReadFrequently: true });
+    pc.save();
+    if (cam.facing === 'user') { pc.translate(w, 0); pc.scale(-1, 1); }
+    pc.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+    pc.restore();
+    const d = pc.getImageData(0, 0, w, h).data;
+    const rgb = [0, 1, 2].map((c) => { const a = new Float32Array(w * h); for (let i = 0; i < w * h; i++) a[i] = d[i * 4 + c]; return a; });
+    Object.assign(cam, { rgb, w, h, mode: 'review', prevLines: lctx.getImageData(0, 0, linesCv.width, linesCv.height) });
+    video.hidden = true; photo.hidden = false;
+    try { navigator.vibrate && navigator.vibrate(20); } catch (e) {}
+    renderCapture();
+    renderSwatches();
+  }
+  function retake() { lctx.putImageData(cam.prevLines, 0, 0); cam.prevLines = null; startCamera(); }
+  function setLevel(delta) {
+    const l = Math.max(0, Math.min(LEVELS - 1, cam.level + delta));
+    if (l === cam.level) { hint(delta > 0 ? 'Já está no máximo' : 'Já está no mínimo'); return; }
+    cam.level = l; renderCapture(); hint('Linhas: ' + (l + 1) + ' de ' + LEVELS);
+  }
+  function acceptCapture() {
+    pushUndo([{ c: lctx, x: 0, y: 0, img: cam.prevLines }]);
+    cam.prevLines = null; cam.mode = null;
+    stopStream(); photo.hidden = true;
+    autosave(); renderSwatches();
+  }
+
+  function blur(src, w, h, sigma) {
+    const r = Math.ceil(sigma * 3), k = new Float32Array(2 * r + 1);
+    let sum = 0;
+    for (let i = -r; i <= r; i++) sum += k[i + r] = Math.exp(-(i * i) / (2 * sigma * sigma));
+    for (let i = 0; i < k.length; i++) k[i] /= sum;
+    const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let a = 0; for (let i = -r; i <= r; i++) a += src[y * w + Math.min(w - 1, Math.max(0, x + i))] * k[i + r];
+      tmp[y * w + x] = a;
+    }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let a = 0; for (let i = -r; i <= r; i++) a += tmp[Math.min(h - 1, Math.max(0, y + i)) * w + x] * k[i + r];
+      out[y * w + x] = a;
+    }
+    return out;
+  }
+
+  // Detetor de contornos tipo Canny, com limiares relativos à própria foto
+  // (funciona com pouca ou muita luz). level 0 = poucas linhas, 4 = muitas.
+  // Usa os 3 canais de cor: apanha fronteiras entre cores com a mesma luminosidade.
+  function detectEdges(rgb, w, h, level) {
+    const sigma = [2.8, 2.2, 1.7, 1.35, 1.05][level], keep = [0.06, 0.1, 0.16, 0.23, 0.32][level];
+    const N = w * h, bl = rgb.map((c) => blur(c, w, h, sigma));
+    const mag = new Float32Array(N), dir = new Uint8Array(N);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      let best = 0, bgx = 0, bgy = 0;
+      for (const b of bl) { // fica o canal com a maior diferença
+        const gx = b[i - w + 1] + 2 * b[i + 1] + b[i + w + 1] - b[i - w - 1] - 2 * b[i - 1] - b[i + w - 1];
+        const gy = b[i + w - 1] + 2 * b[i + w] + b[i + w + 1] - b[i - w - 1] - 2 * b[i - w] - b[i - w + 1];
+        const m = gx * gx + gy * gy;
+        if (m > best) { best = m; bgx = gx; bgy = gy; }
+      }
+      mag[i] = Math.sqrt(best);
+      let deg = Math.atan2(bgy, bgx) * 57.2958; if (deg < 0) deg += 180;
+      dir[i] = Math.round(deg / 45) % 4;
+    }
+    // afinar: fica só o máximo local na direção do gradiente
+    const nm = new Float32Array(N), vals = [];
+    const off = [[-1, 1], [-w - 1, w + 1], [-w, w], [-w + 1, w - 1]];
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x, m = mag[i]; if (m < 1) continue;
+      const [a, c] = off[dir[i]];
+      if (m >= mag[i + a] && m >= mag[i + c]) { nm[i] = m; vals.push(m); }
+    }
+    const edges = new Uint8Array(N);
+    if (!vals.length) return edges;
+    vals.sort((p, q) => p - q);
+    const high = Math.max(16, vals[Math.floor(vals.length * (1 - keep))]), low = high * 0.4;
+    // histerese: liga as partes fracas às fortes
+    const st = [];
+    for (let i = 0; i < N; i++) if (nm[i] >= high) { edges[i] = 1; st.push(i); }
+    const nb = [-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1];
+    while (st.length) {
+      const i = st.pop();
+      for (const o of nb) { const j = i + o; if (j > 0 && j < N && !edges[j] && nm[j] >= low) { edges[j] = 1; st.push(j); } }
+    }
+    // tirar pedacinhos soltos (ruído)
+    const minSize = Math.round((w + h) * (0.045 - level * 0.004)), seen = new Uint8Array(N), comp = [];
+    for (let i = 0; i < N; i++) {
+      if (!edges[i] || seen[i]) continue;
+      comp.length = 0; st.push(i); seen[i] = 1;
+      while (st.length) { const p = st.pop(); comp.push(p); for (const o of nb) { const j = p + o; if (j > 0 && j < N && edges[j] && !seen[j]) { seen[j] = 1; st.push(j); } } }
+      if (comp.length < minSize) for (const p of comp) edges[p] = 0;
+    }
+    return edges;
+  }
+
+  function renderCapture() {
+    const { w, h } = cam;
+    let edges = detectEdges(cam.rgb, w, h, cam.level);
+    // engrossar até ~3,5 px no ecrã
+    const r = Math.max(0, Math.round((3.5 / (viewW / w) - 1) / 2));
+    if (r > 0) {
+      const t = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (!edges[y * w + x]) continue;
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h && dx * dx + dy * dy <= r * r + r) t[yy * w + xx] = 1;
+        }
+      }
+      edges = t;
+    }
+    // ampliar suavemente para o tamanho do ecrã e voltar a dar nitidez
+    const small = document.createElement('canvas'); small.width = w; small.height = h;
+    const sc = small.getContext('2d'), sid = sc.createImageData(w, h);
+    for (let i = 0; i < w * h; i++) sid.data[i * 4 + 3] = edges[i] ? 255 : 0;
+    sc.putImageData(sid, 0, 0);
+    const W = Math.min(linesCv.width, Math.round(viewW * dpr)), H = Math.min(linesCv.height, Math.round(viewH * dpr));
+    const big = document.createElement('canvas'); big.width = W; big.height = H;
+    const bc = big.getContext('2d', { willReadFrequently: true });
+    bc.imageSmoothingEnabled = true; bc.imageSmoothingQuality = 'high';
+    bc.drawImage(small, 0, 0, W, H);
+    const bd = bc.getImageData(0, 0, W, H).data;
+    const PW = linesCv.width, out = new ImageData(new Uint8ClampedArray(cam.prevLines.data), PW, linesCv.height), od = out.data;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const a = sstep(80, 150, bd[(y * W + x) * 4 + 3]) * 255, o = (y * PW + x) * 4;
+      if (a > od[o + 3]) { od[o] = LINE_RGB[0]; od[o + 1] = LINE_RGB[1]; od[o + 2] = LINE_RGB[2]; od[o + 3] = a; }
+    }
+    // linhas que tocam na borda direita/de baixo do ecrã continuam pela parte escondida da folha
+    const PH = linesCv.height, set = (x, y, a) => { const o = (y * PW + x) * 4; if (a > od[o + 3]) { od[o] = LINE_RGB[0]; od[o + 1] = LINE_RGB[1]; od[o + 2] = LINE_RGB[2]; od[o + 3] = a; } };
+    for (let y = 0; y < H; y++) { const a = od[(y * PW + W - 1) * 4 + 3]; if (a) for (let x = W; x < PW; x++) set(x, y, a); }
+    for (let x = 0; x < PW; x++) { const a = od[((H - 1) * PW + x) * 4 + 3]; if (a) for (let y = H; y < PH; y++) set(x, y, a); }
+    lctx.putImageData(out, 0, 0);
+  }
+
   // ================= Barra de ferramentas =================
+  const mkBtn = (label, aria, fn, cls) => {
+    const b = document.createElement('button'); b.textContent = label; b.setAttribute('aria-label', aria);
+    if (cls) b.className = cls; b.onclick = () => { buzz(); fn(); }; swatches.appendChild(b); return b;
+  };
   function renderSwatches() {
     swatches.innerHTML = '';
-    if (state.tool === 'stamp') {
+    if (cam.mode === 'live') {
+      mkBtn('✖️', 'Cancelar', exitCamera);
+      mkBtn('📸', 'Tirar foto', capture, 'big');
+      mkBtn('🔄', 'Trocar câmara', switchCamera);
+    } else if (cam.mode === 'review') {
+      mkBtn('🔁', 'Tirar outra', retake);
+      mkBtn('➖', 'Menos linhas', () => setLevel(-1));
+      mkBtn('➕', 'Mais linhas', () => setLevel(1));
+      mkBtn('✅', 'Usar estes contornos', acceptCapture, 'big');
+    } else if (state.tool === 'stamp') {
       for (const s of STAMPS) {
         const b = document.createElement('button');
         b.textContent = s; b.setAttribute('aria-label', 'Carimbo ' + s);
@@ -533,8 +812,9 @@
     document.querySelectorAll('#tools [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
     renderSwatches();
   }
-  brushBtn.onclick = () => { buzz(); setTool('brush'); panel.hidden ? openPanel() : closePanel(); };
-  document.querySelectorAll('#tools [data-tool]:not(#brushBtn)').forEach((b) => b.onclick = () => { buzz(); closePanel(); setTool(b.dataset.tool); });
+  brushBtn.onclick = () => { buzz(); if (cam.mode) exitCamera(); setTool('brush'); panel.hidden ? openPanel() : closePanel(); };
+  document.querySelectorAll('#tools [data-tool]:not(#brushBtn)').forEach((b) => b.onclick = () => { buzz(); closePanel(); if (cam.mode) exitCamera(); setTool(b.dataset.tool); });
+  document.getElementById('camBtn').onclick = () => { buzz(); closePanel(); cam.mode ? exitCamera() : startCamera(); };
 
   const sizeBtn = document.getElementById('size');
   function renderSize() { const px = [8, 16, 26][state.size]; const d = sizeBtn.firstElementChild; d.style.width = d.style.height = px + 'px'; }
@@ -547,7 +827,7 @@
     // guarda só a parte que está visível no ecrã
     const vw = Math.round(viewW * dpr), vh = Math.round(viewH * dpr);
     const out = document.createElement('canvas'); out.width = vw; out.height = vh;
-    const o = out.getContext('2d'); o.fillStyle = '#fff'; o.fillRect(0, 0, vw, vh); o.drawImage(canvas, 0, 0, vw, vh, 0, 0, vw, vh);
+    const o = out.getContext('2d'); o.fillStyle = '#fff'; o.fillRect(0, 0, vw, vh); o.drawImage(canvas, 0, 0, vw, vh, 0, 0, vw, vh); o.drawImage(linesCv, 0, 0, vw, vh, 0, 0, vw, vh);
     out.toBlob(async (blob) => {
       const name = 'desenho-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.png';
       const file = new File([blob], name, { type: 'image/png' });
@@ -565,7 +845,7 @@
   clearBtn.addEventListener('pointerdown', () => {
     clearBtn.classList.add('holding');
     clearTimer = setTimeout(() => {
-      snapshot(); ctx.clearRect(0, 0, paperW, paperH);
+      snapshot(ctx, lctx); ctx.clearRect(0, 0, paperW, paperH); lctx.clearRect(0, 0, paperW, paperH);
       try { navigator.vibrate && navigator.vibrate([30, 40, 30]); } catch (e) {}
       clearBtn.classList.remove('holding'); clearTimer = null; autosave();
     }, 900);
