@@ -48,6 +48,7 @@
   .sep { width: 4px; flex: 0 0 auto; }
   .swatch { border-radius: 50%; border: 4px solid #fff; }
   .swatch.on { outline: 4px solid #3949ab; outline-offset: 0; transform: scale(1.08); }
+  .badge { position: absolute; right: 2px; bottom: 1px; font-size: 45%; line-height: 1; pointer-events: none; }
   #size .dot { background: #333; border-radius: 50%; display: block; }
   #clear::after { content: ""; position: absolute; left: 0; bottom: 0; height: 100%; width: 0; background: rgba(229,57,53,.35); }
   #clear.holding::after { width: 100%; transition: width .9s linear; }
@@ -86,7 +87,7 @@
 
   <div class="bar" id="tools">
     <button id="brushBtn" data-tool="brush" class="on" aria-label="Pincéis"><canvas></canvas></button>
-    <button data-tool="eraser" aria-label="Borracha">🧽</button>
+    <button data-tool="eraser" id="eraserBtn" aria-label="Borracha (toca outra vez para mudar o que apaga)">🧽<span class="badge"></span></button>
     <button data-tool="fill" aria-label="Balde de tinta">🪣</button>
     <button data-tool="stamp" aria-label="Carimbos">⭐</button>
     <button id="camBtn" aria-label="Câmara: criar contornos a partir de uma foto">📷</button>
@@ -290,17 +291,19 @@
   const linesCv = document.getElementById('lines');
   const lctx = linesCv.getContext('2d', { willReadFrequently: true });
   const LINE_RGB = [40, 40, 40];
+  const surfL = new Surface(linesCv); // para a borracha apagar contornos
+  let active = []; // superfícies do traço em curso
   const stage = document.getElementById('stage');
   const swatches = document.getElementById('swatches');
   const hintEl = document.getElementById('hint');
   const panel = document.getElementById('panel');
   const brushBtn = document.getElementById('brushBtn');
 
-  const state = { tool: 'brush', color: COLORS[2], stamp: STAMPS[0], size: 1, brush: 'feltro', mixing: false };
+  const state = { tool: 'brush', color: COLORS[2], stamp: STAMPS[0], size: 1, brush: 'feltro', mixing: false, eraseMode: 'all' };
   try { Object.assign(state, JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')); } catch (e) {}
   if (!BRUSHES[state.brush]) state.brush = 'feltro';
   state.tool = 'brush';
-  const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify({ brush: state.brush, mixing: state.mixing, color: state.color, size: state.size })); } catch (e) {} };
+  const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify({ brush: state.brush, mixing: state.mixing, color: state.color, size: state.size, eraseMode: state.eraseMode })); } catch (e) {} };
 
   let dpr = 1, viewW = 0, viewH = 0, paperW = 0, paperH = 0;
   let undoStack = [];
@@ -321,7 +324,7 @@
     const scrW = (window.screen && screen.width) || 0, scrH = (window.screen && screen.height) || 0;
     const needW = Math.max(viewW, paperW, scrW), needH = Math.max(viewH, paperH, scrH);
     if (needW === paperW && needH === paperH && newDpr === dpr) return;
-    if (surf.stroke) { surf.end(); pointerId = null; }
+    if (active.length) { active.forEach((sf) => sf.end()); active = []; pointerId = null; }
     if (cam.mode) exitCamera();
     const copy = (cv) => { if (!cv.width) return null; const o = document.createElement('canvas'); o.width = cv.width; o.height = cv.height; o.getContext('2d').drawImage(cv, 0, 0); return o; };
     const oldPaint = copy(canvas), oldLines = copy(linesCv);
@@ -333,7 +336,7 @@
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (old) c.drawImage(old, 0, 0, old.width / oldDpr, old.height / oldDpr);
     }
-    surf.alloc(); surf.dot = Math.max(1, Math.round(dpr));
+    for (const sf of [surf, surfL]) { sf.alloc(); sf.dot = Math.max(1, Math.round(dpr)); }
     if (oldDpr !== dpr) undoStack = []; // o desfazer guarda regiões em píxeis do canvas
   }
 
@@ -493,9 +496,9 @@
   const schedule = () => { if (!raf) raf = requestAnimationFrame(frame); };
   function frame() {
     raf = 0;
-    if (!surf.stroke) return;
-    if (surf.stroke.brush.spray && pointerId !== null) { surf.hold(); schedule(); } // spray continua parado
-    surf.flush();
+    if (!active.length) return;
+    if (active[0].stroke.brush.spray && pointerId !== null) { active[0].hold(); schedule(); } // spray continua parado
+    active.forEach((sf) => sf.flush());
   }
 
   const paper = document.getElementById('paper');
@@ -513,11 +516,13 @@
     const erase = state.tool === 'eraser';
     const b = erase ? ERASER : BRUSHES[state.brush];
     const radius = Math.max(b.minR || 0.6, SIZES[state.size].line * b.size / 2) * dpr;
-    surf.begin(b, state.color, radius, erase, state.mixing);
+    // borracha: 'all' = pintura e contornos, 'paint' = só pintura, 'lines' = só contornos
+    active = !erase ? [surf] : state.eraseMode === 'paint' ? [surf] : state.eraseMode === 'lines' ? [surfL] : [surf, surfL];
+    active.forEach((sf) => sf.begin(b, state.color, radius, erase, state.mixing));
     pressureOf = e.pointerType === 'pen' ? (ev) => 0.35 + 0.9 * (ev.pressure || 0.5) : () => 1;
     pointerId = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
-    surf.point(p.x * dpr, p.y * dpr, pressureOf(e));
+    active.forEach((sf) => sf.point(p.x * dpr, p.y * dpr, pressureOf(e)));
     schedule();
   }
   paper.addEventListener('pointerdown', startStroke);
@@ -527,7 +532,7 @@
   const onMove = (e) => {
     if (e.pointerId !== pointerId) return;
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
-    for (const ev of (evs.length ? evs : [e])) { const p = pos(ev); surf.point(p.x * dpr, p.y * dpr, pressureOf(ev)); }
+    for (const ev of (evs.length ? evs : [e])) { const p = pos(ev); active.forEach((sf) => sf.point(p.x * dpr, p.y * dpr, pressureOf(ev))); }
     schedule();
   };
   paper.addEventListener('pointermove', onMove);
@@ -536,8 +541,8 @@
   const end = (e) => {
     if (e.pointerId !== pointerId) return;
     pointerId = null;
-    const reg = surf.end();
-    if (reg) pushUndo([{ c: ctx, ...reg }]);
+    pushUndo(active.map((sf) => { const r = sf.end(); return r && { c: sf.ctx, ...r }; }));
+    active = [];
     autosave();
   };
   for (const el of [paper, toolsBar]) { el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end); }
@@ -813,7 +818,21 @@
     renderSwatches();
   }
   brushBtn.onclick = () => { buzz(); if (cam.mode) exitCamera(); setTool('brush'); panel.hidden ? openPanel() : closePanel(); };
-  document.querySelectorAll('#tools [data-tool]:not(#brushBtn)').forEach((b) => b.onclick = () => { buzz(); closePanel(); if (cam.mode) exitCamera(); setTool(b.dataset.tool); });
+  document.querySelectorAll('#tools [data-tool]:not(#brushBtn):not(#eraserBtn)').forEach((b) => b.onclick = () => { buzz(); closePanel(); if (cam.mode) exitCamera(); setTool(b.dataset.tool); });
+  const ERASE_MODES = { all: { badge: '', msg: 'Borracha: apaga tudo' }, paint: { badge: '🎨', msg: 'Borracha: só a pintura' }, lines: { badge: '✏️', msg: 'Borracha: só os contornos' } };
+  if (!ERASE_MODES[state.eraseMode]) state.eraseMode = 'all';
+  const eraserBtn = document.getElementById('eraserBtn');
+  const renderEraser = () => { eraserBtn.querySelector('.badge').textContent = ERASE_MODES[state.eraseMode].badge; };
+  eraserBtn.onclick = () => {
+    buzz(); closePanel(); if (cam.mode) exitCamera();
+    if (state.tool === 'eraser') { // já ativa: muda o que apaga
+      const order = ['all', 'paint', 'lines'];
+      state.eraseMode = order[(order.indexOf(state.eraseMode) + 1) % order.length];
+      savePrefs(); renderEraser();
+    } else setTool('eraser');
+    hint(ERASE_MODES[state.eraseMode].msg);
+  };
+  renderEraser();
   document.getElementById('camBtn').onclick = () => { buzz(); closePanel(); cam.mode ? exitCamera() : startCamera(); };
 
   const sizeBtn = document.getElementById('size');

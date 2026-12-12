@@ -25,7 +25,8 @@ Para a criança não sair do app: ative **Fixação de app** (Configurações �
   numa camada própria, por cima da pintura (como num livro de colorir). ➖/➕ ajustam a quantidade de linhas,
   ✅ aceita, 🔁 tira outra. Tudo é processado no aparelho; a foto não é enviada nem guardada.
   O balde usa os contornos como limite e fecha pequenas falhas nas linhas.
-- Borracha (só apaga a pintura, não os contornos), balde de tinta, carimbos (emoji), 3 tamanhos, 12 cores
+- Borracha com 3 modos (toca outra vez na 🧽): apaga tudo, só a pintura (🎨) ou só os contornos (✏️)
+- Balde de tinta, carimbos (emoji), 3 tamanhos, 12 cores
 - Desfazer (até 10 passos)
 - Apagar tudo (pintura e contornos) exige manter o botão premido ~1 s
 - Guardar/partilhar como PNG
