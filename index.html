@@ -48,6 +48,7 @@
   .sep { width: 4px; flex: 0 0 auto; }
   .swatch { border-radius: 50%; border: 4px solid #fff; }
   .swatch.on { outline: 4px solid #3949ab; outline-offset: 0; transform: scale(1.08); }
+  .stamp-icon { display: inline-block; pointer-events: none; }
   .badge { position: absolute; right: 2px; bottom: 1px; font-size: 45%; line-height: 1; pointer-events: none; }
   #size .dot { background: #333; border-radius: 50%; display: block; }
   #clear::after { content: ""; position: absolute; left: 0; bottom: 0; height: 100%; width: 0; background: rgba(229,57,53,.35); }
@@ -395,8 +396,17 @@
     const s = SIZES[state.size].stamp;
     ctx.font = `${s}px "Noto Color Emoji","Apple Color Emoji","Segoe UI Emoji",sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(state.stamp, p.x, p.y);
+    const o = stampOri(state.stamp);
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(o.rot * Math.PI / 180);
+    if (o.flip) ctx.scale(-1, 1);
+    ctx.fillText(state.stamp, 0, 0);
+    ctx.restore();
   }
+  // Orientação de cada sticker: 0–3 = rodar 0/90/180/270°, 4–7 = o mesmo mas espelhado
+  let stampTurns = {};
+  const stampOri = (s) => { const i = stampTurns[s] || 0; return { rot: (i % 4) * 90, flip: i >= 4 }; };
 
   // dilatação quadrada de uma máscara 0/1 (somas deslizantes, rápido)
   function dilateMask(src, w, h, r) {
@@ -793,9 +803,16 @@
     } else if (state.tool === 'stamp') {
       for (const s of STAMPS) {
         const b = document.createElement('button');
-        b.textContent = s; b.setAttribute('aria-label', 'Carimbo ' + s);
+        const o = stampOri(s), icon = document.createElement('span');
+        icon.textContent = s; icon.className = 'stamp-icon';
+        icon.style.transform = `rotate(${o.rot}deg)` + (o.flip ? ' scaleX(-1)' : '');
+        b.appendChild(icon); b.setAttribute('aria-label', 'Carimbo ' + s);
         if (s === state.stamp) b.classList.add('on');
-        b.onclick = () => { state.stamp = s; buzz(); renderSwatches(); };
+        // tocar outra vez no mesmo sticker: roda 90°; ao fim de 4 voltas fica espelhado
+        b.onclick = () => {
+          if (s === state.stamp) stampTurns[s] = ((stampTurns[s] || 0) + 1) % 8;
+          state.stamp = s; buzz(); renderSwatches();
+        };
         swatches.appendChild(b);
       }
     } else {
@@ -813,6 +830,7 @@
   }
 
   function setTool(t) {
+    if (state.tool === 'stamp' && t !== 'stamp') stampTurns = {}; // ao sair dos stickers voltam ao original
     state.tool = t;
     document.querySelectorAll('#tools [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
     renderSwatches();
