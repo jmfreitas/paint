@@ -37,4 +37,11 @@ Para a criança não sair do app: ative **Fixação de app** (Configurações �
 
 ## Atualizar
 
-Ao alterar arquivos, mude `CACHE = 'pintar-v1'` em `sw.js` para `v2`, `v3`… para o celular pegar a versão nova.
+1. A cada alteração, muda **`APP_VERSION`** no início do script em `index.html` (ex.: `1.7.0` → `1.7.1`). É o único sítio.
+2. Faz commit e push. O GitHub Pages publica em 1–2 minutos.
+3. No telemóvel, a app deteta a nova versão quando abre ou quando volta a ficar visível:
+   - se ainda não desenhaste nada desde que abriste, atualiza sozinha;
+   - se já desenhaste, aparece em cima **"✨ Nova versão — toca para atualizar"**. O desenho é guardado e volta depois.
+
+**Toque longo no 💾** abre os detalhes: versão, se funciona sem internet, link do repositório,
+**Procurar atualização** e **Forçar atualização** (limpa a cache da app e recarrega; o desenho mantém-se).

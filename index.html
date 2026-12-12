@@ -65,6 +65,17 @@
     background: #fff8e1; border-radius: 20px; box-shadow: 0 6px 24px rgba(0,0,0,.25);
   }
   #panel[hidden] { display: none; }
+  /* aviso de nova versão e janela de detalhes */
+  #updateBar { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); width: auto; height: auto; padding: 10px 16px; border-radius: 22px; background: #3949ab; color: #fff; font-size: 16px; white-space: nowrap; box-shadow: 0 4px 14px rgba(0,0,0,.3); z-index: 5; }
+  #updateBar[hidden], #about[hidden] { display: none; }
+  #about { position: absolute; inset: 0; background: rgba(0,0,0,.35); display: grid; place-items: center; z-index: 6; }
+  #about .card { background: #fff; border-radius: 20px; padding: 18px 20px; width: min(360px, calc(100% - 32px)); font-size: 15px; line-height: 1.5; color: #333; box-shadow: 0 8px 30px rgba(0,0,0,.3); user-select: text; -webkit-user-select: text; }
+  #about h2 { font-size: 22px; margin-bottom: 6px; }
+  #about dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 8px 0 14px; }
+  #about dt { color: #777; } #about dd { word-break: break-all; }
+  #about a { color: #3949ab; }
+  #about .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  #about .row button { width: auto; height: 42px; padding: 0 14px; font-size: 15px; border-radius: 12px; background: #eef; }
   #panel button { width: auto; height: clamp(54px, 15vw, 72px); border-radius: 14px; }
   #panel button canvas { width: 92%; height: 80%; }
   #mix svg { width: 80%; height: 80%; }
@@ -83,6 +94,23 @@
       <video id="cam" playsinline muted hidden></video>
       <div id="hint"></div>
       <div id="panel" hidden></div>
+      <button id="updateBar" hidden>✨ Nova versão — toca para atualizar</button>
+      <div id="about" hidden>
+        <div class="card">
+          <h2>🎨 Pintar</h2>
+          <dl>
+            <dt>Versão</dt><dd id="abVersion"></dd>
+            <dt>Offline</dt><dd id="abSw"></dd>
+            <dt>Código</dt><dd><a id="abRepo" target="_blank" rel="noopener"></a></dd>
+            <dt>Endereço</dt><dd id="abUrl"></dd>
+          </dl>
+          <div class="row">
+            <button id="abCheck">🔄 Procurar atualização</button>
+            <button id="abForce">⚠️ Forçar atualização</button>
+            <button id="abClose">Fechar</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -104,6 +132,8 @@
   const COLORS = ['#000000','#795548','#e53935','#fb8c00','#fdd835','#7cb342','#2e7d32','#4fc3f7','#1e88e5','#8e24aa','#f06292','#9e9e9e'];
   const STAMPS = ['⭐','❤️','🌸','🌈','☀️','🦋','🐶','🐱','🐟','🍎','🚗','🎈'];
   const SIZES  = [{ line: 6, stamp: 44 }, { line: 16, stamp: 80 }, { line: 36, stamp: 130 }];
+  // Mudar este número a cada publicação: o telemóvel deteta a nova versão e atualiza.
+  const APP_VERSION = '1.7.0';
   const MAX_UNDO = 10;
   const STORE_KEY = 'pintar-desenho';
   const PREFS_KEY = 'pintar-prefs';
@@ -372,8 +402,8 @@
   let saveTimer = null;
   function saveNow() {
     clearTimeout(saveTimer); saveTimer = null;
-    canvas.toBlob((b) => b && idb.set('paint', b).catch(() => {}), 'image/png');
-    linesCv.toBlob((b) => b && idb.set('lines', b).catch(() => {}), 'image/png');
+    const one = (cv, key) => new Promise((res) => cv.toBlob((b) => (b ? idb.set(key, b) : Promise.resolve()).catch(() => {}).then(res), 'image/png'));
+    return Promise.all([one(canvas, 'paint'), one(linesCv, 'lines')]);
   }
   function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 600); }
   // ao sair da app (botão início, trocar de app) grava logo o que estiver pendente
@@ -514,7 +544,7 @@
   const paper = document.getElementById('paper');
   const toolsBar = document.getElementById('tools');
   function startStroke(e) {
-    if (e.target.closest('#panel')) return;
+    if (e.target.closest('#panel, #about, #updateBar')) return;
     if (!panel.hidden) { closePanel(); return; }
     if (cam.mode) return;
     if (pointerId !== null) return;                        // ignora segundo dedo
@@ -859,7 +889,13 @@
 
   document.getElementById('undo').onclick = () => { buzz(); undo(); };
 
-  document.getElementById('save').onclick = () => {
+  // Toque longo no 💾 abre os detalhes da app (versão, atualizações)
+  const saveBtn = document.getElementById('save');
+  let longTimer = null, longFired = false;
+  saveBtn.addEventListener('pointerdown', () => { longFired = false; longTimer = setTimeout(() => { longFired = true; try { navigator.vibrate && navigator.vibrate(25); } catch (e) {} openAbout(); }, 650); });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) saveBtn.addEventListener(ev, () => clearTimeout(longTimer));
+  saveBtn.onclick = () => {
+    if (longFired) { longFired = false; return; }
     buzz();
     // guarda só a parte que está visível no ecrã
     const vw = Math.round(viewW * dpr), vh = Math.round(viewH * dpr);
@@ -900,7 +936,76 @@
   refreshBrushBtn();
   let rT; window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { resize(); refreshBrushBtn(); autosave(); }, 150); });
 
-  if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  // ================= Atualizações =================
+  let swReg = null;
+  const updateBar = document.getElementById('updateBar');
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js?v=' + encodeURIComponent(APP_VERSION)).then((r) => { swReg = r; }).catch(() => {});
+    });
+  }
+  // Vai buscar o index.html ao servidor (sem cache) e compara a versão
+  async function latestVersion() {
+    const r = await fetch('./?check=' + Date.now(), { cache: 'no-store' });
+    const m = (await r.text()).match(new RegExp('const APP_' + "VERSION = '([^']+)'")); // escrito assim para não se encontrar a si próprio
+    return m ? m[1] : null;
+  }
+  async function checkForUpdate(manual) {
+    try {
+      const v = await latestVersion();
+      if (v && v !== APP_VERSION) {
+        if (!undoStack.length && !manual) return applyUpdate(); // ainda não desenhou nada desde que abriu: atualiza já
+        updateBar.textContent = '✨ Nova versão (' + v + ') — toca para atualizar';
+        updateBar.hidden = false;
+        return v;
+      }
+      if (manual) hint('Já tens a versão mais recente (' + APP_VERSION + ')');
+    } catch (e) { if (manual) hint('Sem ligação à internet'); }
+    return null;
+  }
+  async function applyUpdate() {
+    hint('A atualizar…');
+    await saveNow(); // o desenho fica guardado e volta depois de recarregar
+    try { if (swReg) await swReg.update(); } catch (e) {}
+    location.reload();
+  }
+  async function forceUpdate() {
+    hint('A limpar e a atualizar…');
+    await saveNow();
+    try {
+      for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+      for (const k of await caches.keys()) await caches.delete(k);
+    } catch (e) {}
+    location.reload();
+  }
+  updateBar.onclick = applyUpdate;
+  setTimeout(() => checkForUpdate(false), 3000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(false); });
+
+  // ================= Detalhes (toque longo no 💾) =================
+  const about = document.getElementById('about');
+  function repoUrl() { // em GitHub Pages: utilizador.github.io/repo → github.com/utilizador/repo
+    const host = location.hostname;
+    if (host.endsWith('.github.io')) {
+      const user = host.split('.')[0], repo = location.pathname.split('/').filter(Boolean)[0];
+      return 'https://github.com/' + user + (repo && repo !== 'index.html' ? '/' + repo : '/' + host);
+    }
+    return null;
+  }
+  function openAbout() {
+    closePanel();
+    document.getElementById('abVersion').textContent = APP_VERSION;
+    const ctl = navigator.serviceWorker && navigator.serviceWorker.controller;
+    document.getElementById('abSw').textContent = ctl ? 'sim (funciona sem internet)' : 'não (abre uma vez com internet)';
+    const repo = repoUrl(), a = document.getElementById('abRepo');
+    a.textContent = repo ? repo.replace('https://', '') : '—'; if (repo) a.href = repo; else a.removeAttribute('href');
+    document.getElementById('abUrl').textContent = location.origin + location.pathname;
+    about.hidden = false;
+  }
+  about.addEventListener('pointerdown', (e) => { if (e.target === about) about.hidden = true; });
+  document.getElementById('abClose').onclick = () => { about.hidden = true; };
+  document.getElementById('abCheck').onclick = async () => { const v = await checkForUpdate(true); if (v) about.hidden = true; };
+  document.getElementById('abForce').onclick = forceUpdate;
 })();
 </script>
 </body>
