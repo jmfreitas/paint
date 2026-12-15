@@ -4,7 +4,7 @@
   "description": "App de pintura simples para crianças",
   "start_url": "./",
   "scope": "./",
-  "display": "fullscreen",
+  "display": "standalone",
   "orientation": "any",
   "background_color": "#ffd54f",
   "theme_color": "#ffd54f",

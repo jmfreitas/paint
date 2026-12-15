@@ -133,7 +133,7 @@
   const STAMPS = ['⭐','❤️','🌸','🌈','☀️','🦋','🐶','🐱','🐟','🍎','🚗','🎈'];
   const SIZES  = [{ line: 6, stamp: 44 }, { line: 16, stamp: 80 }, { line: 36, stamp: 130 }];
   // Mudar este número a cada publicação: o telemóvel deteta a nova versão e atualiza.
-  const APP_VERSION = '1.7.0';
+  const APP_VERSION = '1.7.1';
   const MAX_UNDO = 10;
   const STORE_KEY = 'pintar-desenho';
   const PREFS_KEY = 'pintar-prefs';
@@ -352,8 +352,7 @@
     const r = stage.getBoundingClientRect();
     viewW = Math.round(r.width); viewH = Math.round(r.height);
     const newDpr = Math.min(window.devicePixelRatio || 1, 2);
-    const scrW = (window.screen && screen.width) || 0, scrH = (window.screen && screen.height) || 0;
-    const needW = Math.max(viewW, paperW, scrW), needH = Math.max(viewH, paperH, scrH);
+    const needW = Math.max(viewW, paperW), needH = Math.max(viewH, paperH);
     if (needW === paperW && needH === paperH && newDpr === dpr) return;
     if (active.length) { active.forEach((sf) => sf.end()); active = []; pointerId = null; }
     if (cam.mode) exitCamera();
@@ -461,6 +460,10 @@
     const img = ctx.getImageData(0, 0, w, h), d = img.data;
     const ld = lctx.getImageData(0, 0, w, h).data; // contornos: servem de limite
     const N = w * h, seed = sy * w + sx;
+    // o balde só pinta a parte visível da folha: a borda do ecrã conta como parede
+    const wv = Math.min(w, Math.round(viewW * dpr)), hv = Math.min(h, Math.round(viewH * dpr));
+    if (sx >= wv || sy >= hv) return;
+    const inView = (q) => q < hv * w && (q % w) < wv;
     const wall = new Uint8Array(N); let anyLine = false;
     for (let q = 0; q < N; q++) if (ld[q * 4 + 3] >= 128) { wall[q] = 1; anyLine = true; }
     if (wall[seed]) return; // tocou em cima de uma linha
@@ -470,8 +473,8 @@
     let block = wall;
     if (anyLine) { // as bordas da folha também fecham falhas (linhas que quase tocam na borda)
       const src = wall.slice();
-      for (let x = 0; x < w; x++) { src[x] = 1; src[N - w + x] = 1; }
-      for (let y = 0; y < h; y++) { src[y * w] = 1; src[y * w + w - 1] = 1; }
+      for (let x = 0; x < wv; x++) { src[x] = 1; src[(hv - 1) * w + x] = 1; }
+      for (let y = 0; y < hv; y++) { src[y * w] = 1; src[y * w + wv - 1] = 1; }
       block = dilateMask(src, w, h, G);
     }
     if (block[seed]) block = wall; // zona muito estreita: usa as linhas tal como estão
@@ -484,7 +487,7 @@
     pushUndo([{ c: ctx, x: 0, y: 0, img }]);
     const TOL = 100;
     const matchColor = (q) => { const k = q * 4; return Math.abs(vis(k, 0) - tr) + Math.abs(vis(k, 1) - tg) + Math.abs(vis(k, 2) - tb) <= TOL; };
-    const match = (q) => !block[q] && matchColor(q);
+    const match = (q) => inView(q) && !block[q] && matchColor(q);
     const mask = new Uint8Array(w * h);
     const stack = [sy * w + sx];
     while (stack.length) {
@@ -507,7 +510,7 @@
     for (let p = 1; p <= K; p++) {
       let grew = false;
       for (let q = 0; q < N; q++) {
-        if (mask[q] || !(ld[q * 4 + 3] > 0 || (block[q] && matchColor(q)))) continue;
+        if (mask[q] || !inView(q) || !(ld[q * 4 + 3] > 0 || (block[q] && matchColor(q)))) continue;
         const x = q % w; let m;
         if ((x > 0 && (m = mask[q - 1]) && m <= p) || (x < w - 1 && (m = mask[q + 1]) && m <= p) ||
             (q >= w && (m = mask[q - w]) && m <= p) || (q < N - w && (m = mask[q + w]) && m <= p)) { mask[q] = p + 1; grew = true; }
