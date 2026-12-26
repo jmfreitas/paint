@@ -133,7 +133,7 @@
   const STAMPS = ['⭐','❤️','🌸','🌈','☀️','🦋','🐶','🐱','🐟','🍎','🚗','🎈'];
   const SIZES  = [{ line: 6, stamp: 44 }, { line: 16, stamp: 80 }, { line: 36, stamp: 130 }];
   // Mudar este número a cada publicação: o telemóvel deteta a nova versão e atualiza.
-  const APP_VERSION = '1.7.1';
+  const APP_VERSION = '1.7.2';
   const MAX_UNDO = 10;
   const STORE_KEY = 'pintar-desenho';
   const PREFS_KEY = 'pintar-prefs';
@@ -399,24 +399,45 @@
     return { get: (k) => tx('readonly', (st) => st.get(k)), set: (k, v) => tx('readwrite', (st) => st.put(v, k)) };
   })();
   let saveTimer = null;
+  // Os contornos têm sempre a mesma cor: basta guardar a transparência de cada píxel.
+  // É quase instantâneo (sem compressão PNG), por isso fica gravado mesmo que o Android
+  // congele ou feche a app logo a seguir a ir para segundo plano.
+  function saveLines() {
+    const w = linesCv.width, h = linesCv.height, d = lctx.getImageData(0, 0, w, h).data;
+    const alpha = new Uint8Array(w * h);
+    for (let i = 0; i < alpha.length; i++) alpha[i] = d[i * 4 + 3];
+    return idb.set('lines2', { w, h, dpr, alpha }).catch(() => {});
+  }
+  let paintSeq = 0;
   function saveNow() {
     clearTimeout(saveTimer); saveTimer = null;
-    const one = (cv, key) => new Promise((res) => cv.toBlob((b) => (b ? idb.set(key, b) : Promise.resolve()).catch(() => {}).then(res), 'image/png'));
-    return Promise.all([one(canvas, 'paint'), one(linesCv, 'lines')]);
+    const lines = saveLines();
+    const my = ++paintSeq; // se entretanto começou outra gravação, esta (mais antiga) não escreve por cima
+    const paint = new Promise((res) => canvas.toBlob((b) => ((b && my === paintSeq) ? idb.set('paint', b) : Promise.resolve()).catch(() => {}).then(res), 'image/png'));
+    return Promise.all([lines, paint]);
   }
   function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 600); }
   // ao sair da app (botão início, trocar de app) grava logo o que estiver pendente
   document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) saveNow(); });
+  window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
   async function restore() {
     const draw = async (c, blob) => { const bm = await createImageBitmap(blob); c.drawImage(bm, 0, 0, bm.width / dpr, bm.height / dpr); };
     try {
-      const paint = await idb.get('paint'), lines = await idb.get('lines');
+      const paint = await idb.get('paint'), lines2 = await idb.get('lines2'), lines = lines2 ? null : await idb.get('lines');
       if (paint) await draw(ctx, paint);
       else { // desenho guardado pela versão anterior
         const data = localStorage.getItem(STORE_KEY);
         if (data) await draw(ctx, await (await fetch(data)).blob());
       }
-      if (lines) await draw(lctx, lines);
+      if (lines2) {
+        const { w, h, alpha } = lines2, img = new ImageData(w, h);
+        for (let i = 0; i < alpha.length; i++) { if (!alpha[i]) continue; const k = i * 4; img.data[k] = LINE_RGB[0]; img.data[k + 1] = LINE_RGB[1]; img.data[k + 2] = LINE_RGB[2]; img.data[k + 3] = alpha[i]; }
+        if (w === linesCv.width && h === linesCv.height) lctx.putImageData(img, 0, 0);
+        else { // tamanho ou densidade do ecrã mudou
+          const t = document.createElement('canvas'); t.width = w; t.height = h; t.getContext('2d').putImageData(img, 0, 0);
+          lctx.drawImage(t, 0, 0, w / (lines2.dpr || dpr), h / (lines2.dpr || dpr));
+        }
+      } else if (lines) await draw(lctx, lines); // formato antigo
     } catch (e) {}
   }
 
@@ -663,7 +684,9 @@
     cam.stream = null; video.srcObject = null; video.hidden = true;
   }
   function exitCamera() {
-    if (cam.mode === 'review' && cam.prevLines) lctx.putImageData(cam.prevLines, 0, 0); // cancelar = repor
+    // Sair da revisão sem ser pelo 🔁 (ecrã desligou, app foi para segundo plano, tocou noutra ferramenta)
+    // mantém os contornos. Para os tirar, usa-se o ↩️ desfazer.
+    if (cam.mode === 'review' && cam.prevLines) { acceptCapture(); return; }
     cam.prevLines = null; cam.mode = null;
     stopStream(); photo.hidden = true;
     renderSwatches();
@@ -707,7 +730,7 @@
     pushUndo([{ c: lctx, x: 0, y: 0, img: cam.prevLines }]);
     cam.prevLines = null; cam.mode = null;
     stopStream(); photo.hidden = true;
-    autosave(); renderSwatches();
+    saveNow(); renderSwatches(); // grava já, sem esperar
   }
 
   function blur(src, w, h, sigma) {
